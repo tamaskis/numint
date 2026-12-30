@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+1. Updated `linalg-traits` dependency from `0.18.0` to `0.24.0`.
+1. Updated `numtest` dev dependency from `0.5.0` to `0.9.0`.
+1. Removed unused `faer-traits` optional dependency.
+
 ## 0.3.0
 
 1. Updated `linalg-traits` dependency from `0.14.0` to `0.18.0`.
