@@ -1,23 +1,25 @@
 [package]
 name = "numint"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["Tamas Kis"]
 edition = "2024"
+rust-version = "1.90"
 description = "ODE solvers and numerical integration in Rust."
+keywords = ["ode", "integration", "runge-kutta", "ivp", "numerical"]
+categories = ["mathematics", "science", "simulation"]
 documentation = "https://docs.rs/numint"
 repository = "https://github.com/tamaskis/numint"
 license = "MIT OR Apache-2.0"
 
-exclude = [".gitignore", ".github/", ".vscode/", "Cargo.lock", "book/"]
+exclude = [".cargo/", ".gitignore", ".github/", ".vscode/", "book/"]
 
 [package.metadata.docs.rs]
+all-features = true
 rustdoc-args = [ "--html-in-header", "src/docs-header.html" ]
-features = ["faer", "nalgebra", "ndarray"]
 
 [features]
 faer = [
     "dep:faer", # enabling faer in this crate
-    "dep:faer-traits", # enabling faer-traits in this crate
     "linalg-traits/faer", # enabling faer in linalg-traits
 ]
 nalgebra = [
@@ -30,13 +32,12 @@ ndarray = [
 ]
 
 [dependencies]
-linalg-traits = "0.18.0"
+linalg-traits = "0.24.0"
 faer = { version = "0.24.4", optional = true }
-faer-traits = { version = "0.24.0", optional = true }
 nalgebra = { version = "0.35.0", optional = true }
 ndarray = { version = "0.17.2", optional = true }
 num-traits = "0.2.19"
 rootfinder = "0.5.1"
 
 [dev-dependencies]
-numtest = "0.5.0"
+numtest = "0.9.0"

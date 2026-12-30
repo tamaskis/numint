@@ -183,10 +183,10 @@ mod tests {
     use numtest::*;
 
     #[cfg(feature = "nalgebra")]
-    use nalgebra::{DMatrix, DVector, SMatrix, SVector, dvector};
+    use nalgebra::{DMatrix, DVector, SMatrix, SVector};
 
     #[cfg(feature = "ndarray")]
-    use ndarray::{Array1, Array2, array};
+    use ndarray::{Array1, Array2};
 
     #[test]
     fn test_with_capacity() {
@@ -520,8 +520,8 @@ mod tests {
 
         // Verify that the state variable time histories were correctly extracted.
         assert_eq!(y00, vec![1.0, 2.0]);
-        assert_eq!(y01, dvector![2.0, 4.0]);
+        assert_eq!(y01, nalgebra::dvector![2.0, 4.0]);
         assert_eq!(y10, SVector::<f64, 2>::from_slice(&[3.0, 6.0]));
-        assert_eq!(y11, array![4.0, 8.0]);
+        assert_eq!(y11, ndarray::array![4.0, 8.0]);
     }
 }
