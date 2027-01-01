@@ -1,6 +1,6 @@
 [package]
 name = "numint"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["Tamas Kis"]
 edition = "2024"
 rust-version = "1.90"

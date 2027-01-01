@@ -38,7 +38,7 @@
 //! | Midpoint Method | 2 | [`RK2`] |
 //! | Heun's Second-Order Method | 2 | [`RK2Heun`] |
 //! | Ralston's Second-Order Method | 2 | [`RK2Ralston`] |
-//! | Classic (Kutta's) Third-Order method | 2 | [`RK3`] |
+//! | Classic (Kutta's) Third-Order method | 3 | [`RK3`] |
 //! | Heun's Third-Order Method | 3 | [`RK3Heun`] |
 //! | Ralston's Third-Order Method | 3 | [`RK3Ralston`] |
 //! | Strong Stability Preserving Runge-Kutta Third-Order Method | 3 | [`SSPRK3`] |

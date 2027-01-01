@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+1. Fixed `solve_ivp` discarding state resets. Integration now restarts from the event (using the reset state, if there is one), and the sample time following an event is no longer dropped from the solution.
+1. Fixed `RK3` only being first-order accurate for time-dependent ODEs (`k₃` was evaluated at `t + h/2` instead of `t + h`).
+1. Fixed condition functions being evaluated with the time at the start of the step but the state at the end of the step. Both are now from the start of the step.
+1. Fixed linear, left, and right event detection reporting events when the event function did not change sign.
+
 ## 0.4.0
 
 1. Updated `linalg-traits` dependency from `0.18.0` to `0.24.0`.

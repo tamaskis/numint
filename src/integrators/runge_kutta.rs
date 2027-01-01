@@ -71,7 +71,7 @@ impl<T: OdeState> Integrator<T> for RK3 {
         let k2 = f(t + (h / 2.0), &y.add(&k1.mul(h / 2.0)));
 
         // k₃ = f(tₙ + h, yₙ - hk₁ + 2hk₂)
-        let k3 = f(t + (h / 2.0), &y.sub(&k1.mul(h)).add(&k2.mul(2.0 * h)));
+        let k3 = f(t + h, &y.sub(&k1.mul(h)).add(&k2.mul(2.0 * h)));
 
         // yₙ₊₁ = yₙ = (h/6)(k₁ + 4k₂ + k₃)
         y.add_assign(&(k1.add(&k2.mul(4.0)).add(&k3)).mul(h / 6.0));
@@ -258,6 +258,55 @@ mod tests {
         assert_eq!(y, y_exp);
     }
 
+    /// Check the order of accuracy of an integration method.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `I` - Integrator type (any type implementing the [`Integrator`] trait).
+    ///
+    /// # Arguments
+    ///
+    /// * `order_exp` - Expected order of accuracy.
+    ///
+    /// # Panics
+    ///
+    /// * If the observed order of accuracy does not match `order_exp`.
+    fn order_test_helper<I: Integrator<f64>>(order_exp: f64) {
+        // Error at t = 1 when solving dy/dt = ycos(t) with n steps, where y(t) = exp(sin(t)).
+        let error = |n: u32| {
+            let h = 1.0 / f64::from(n);
+            let mut y = 1.0;
+            for i in 0..n {
+                I::propagate(&|t: f64, y: &f64| y * t.cos(), f64::from(i) * h, h, &mut y);
+            }
+            (y - 1.0_f64.sin().exp()).abs()
+        };
+
+        // Halving the step size should decrease the error by a factor of 2ᵒʳᵈᵉʳ.
+        let order = (error(100) / error(200)).log2();
+        assert!(
+            (order - order_exp).abs() < 0.2,
+            "Expected order {order_exp}, observed order {order}."
+        );
+    }
+
+    #[test]
+    fn test_runge_kutta_orders() {
+        order_test_helper::<Euler>(1.0);
+        order_test_helper::<RK2>(2.0);
+        order_test_helper::<RK2Heun>(2.0);
+        order_test_helper::<RK2Ralston>(2.0);
+        order_test_helper::<RK3>(3.0);
+        order_test_helper::<RK3Heun>(3.0);
+        order_test_helper::<RK3Ralston>(3.0);
+        order_test_helper::<SSPRK3>(3.0);
+        order_test_helper::<RK4>(4.0);
+        order_test_helper::<RK438>(4.0);
+
+        // Note: RK4Ralston is not tested because its coefficients are truncated to 8 decimals,
+        // which limits its accuracy at small step sizes.
+    }
+
     #[test]
     fn test_euler() {
         rkx_test_helper::<Euler>(0.8);
@@ -280,7 +329,7 @@ mod tests {
 
     #[test]
     fn test_rk3() {
-        rkx_test_helper::<RK3>(0.8188583333333334);
+        rkx_test_helper::<RK3>(0.8189833333333333);
     }
 
     #[test]

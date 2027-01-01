@@ -187,6 +187,11 @@ fn event_detection_helper<T: OdeState>(
     // Evaluate the event function at the current time and state.
     let g_curr = (event.g)(t_prev + h, y_curr);
 
+    // The event is not triggered if the event function does not change sign over the time step.
+    if g_prev * g_curr > 0.0 {
+        return None;
+    }
+
     // Check the direction of g(t,y) if the event is only triggered in one direction.
     if !matches!(event.direction, Direction::Either) {
         // The event is not triggered if:
@@ -563,6 +568,35 @@ mod tests {
         // is configured to only trigger when g(t,y) increases.
         let result = event_detection_helper(&event, t_prev, &y_prev, &y_curr, h);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_event_detection_helper_no_sign_change() {
+        // Define the event with event function g(t,y) = y, configured to detect both directions.
+        let event = Event::new(|_t: f64, y: &f64| *y);
+
+        // Check that no event is detected since g(t,y) stays positive.
+        assert!(event_detection_helper(&event, 0.0, &1.0, &2.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn test_approximate_event_detection_no_sign_change() {
+        // States at the start and end of a step where g(t,y) = y does not change sign, covering
+        // g(t,y) moving towards and away from 0, on both sides of 0.
+        for (y_prev, y_curr) in [(1.0, 2.0), (2.0, 1.0), (-1.0, -2.0), (-2.0, -1.0)] {
+            for direction in [
+                Direction::Either,
+                Direction::Increasing,
+                Direction::Decreasing,
+            ] {
+                let event = Event::new(|_t: f64, y: &f64| *y).direction(direction);
+
+                // Check that none of the approximate methods detect an event.
+                assert!(linear_event_detection(&event, 0.0, &y_prev, &y_curr, 1.0).is_none());
+                assert!(left_event_detection(&event, 0.0, &y_prev, &y_curr, 1.0).is_none());
+                assert!(right_event_detection(&event, 0.0, &y_prev, &y_curr, 1.0).is_none());
+            }
+        }
     }
 
     #[test]
