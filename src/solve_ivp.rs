@@ -3,6 +3,7 @@ use crate::events::methods::EventDetectionMethod;
 use crate::integrators::integrator_trait::Integrator;
 use crate::ode_state::ode_state_trait::OdeState;
 use crate::solution::Solution;
+use crate::solve_ivp_adaptive::solve_ivp_adaptive;
 
 /// Solve an initial value problem.
 ///
@@ -17,12 +18,26 @@ use crate::solution::Solution;
 /// * `t0` - Initial time.
 /// * `y0` - Initial condition.
 /// * `tf` - Final time.
-/// * `h` - Time step.
+/// * `h` - Time step. For adaptive integrators (e.g. [`RK45`](crate::RK45)), this is only the
+///   initial step size.
 /// * `event_manager` - Event manager.
 ///
 /// # Returns
 ///
 /// Solution of the initial value problem.
+///
+/// # Panics
+///
+/// For adaptive integrators:
+///
+/// * If `h` is zero or not finite.
+/// * If the error tolerances cannot be satisfied (e.g. if the solution has a singularity).
+///
+/// # Warning
+///
+/// Events are detected by comparing the signs of the event function at the start and end of each
+/// step. Adaptive integrators can take large steps, so an event function that crosses 0 an even
+/// number of times within one step will go undetected.
 ///
 /// # Note
 ///
@@ -114,6 +129,11 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
     h: f64,
     mut event_manager: Option<&mut EventManager<T>>,
 ) -> Solution<T> {
+    // Adaptive integrators choose their own sample times.
+    if I::IS_ADAPTIVE {
+        return solve_ivp_adaptive::<T, I>(f, t0, y0, tf, h, event_manager);
+    }
+
     // Initialize the struct to store the solution. This:
     //  --> Preallocates memory for the time and solution vectors.
     //  --> Stores the initial conditions in the solution.
@@ -172,6 +192,12 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
             let mut y_event = y_next.clone();
             if h_event != h_step {
                 t_event = t + h_event;
+
+                // Rounding can put the event time slightly past the next sample time.
+                if (t_next - t_event) * h < 0.0 {
+                    t_event = t_next;
+                }
+
                 y_event = y;
                 if h_event != 0.0 {
                     I::propagate(f, t, h_event, &mut y_event);
@@ -202,10 +228,18 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
             sol.t.push(t_event);
             sol.y.push(y_event.clone());
 
-            // Approximate event times can be before the actual zero crossing, in which case
-            // restarting event detection from there could detect the same crossing again. Instead,
-            // finish this step without event detection.
-            if h_event != h_step && !matches!(event.method, EventDetectionMethod::Exact) {
+            // Step size used to move slightly past the event.
+            let h_leave = (1e-6 * h.abs()).max(16.0 * f64::EPSILON * t_event.abs());
+
+            // Restart integration from the event.
+            //  --> Approximate event times can be before the actual zero crossing, in which case
+            //      restarting event detection from there could detect the same crossing again.
+            //      Instead, finish this step without event detection. Do the same if the event is
+            //      almost at the next sample time.
+            let mut step_complete = t_event == t_next;
+            let finish_step = !matches!(event.method, EventDetectionMethod::Exact)
+                || (t_next - t_event).abs() <= h_leave;
+            if !step_complete && finish_step {
                 // If the state wasn't reset, the state at the next sample time is already known.
                 y = y_next;
                 if event.s.is_some() {
@@ -215,39 +249,27 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
                 t = t_next;
                 sol.t.push(t);
                 sol.y.push(y.clone());
-                restarted = false;
-                break;
+                step_complete = true;
+            } else {
+                t = t_event;
+                y = y_event;
             }
 
-            // Restart integration from the event.
-            t = t_event;
-            y = y_event;
-
-            // Integration is complete if the event is at the final time.
+            // Integration is complete if we've reached the final time.
             if t == tf {
                 break 'integration;
             }
 
             // Move slightly past the event without performing event detection. Otherwise, the next
-            // step would start where the event function is (almost) 0 and could detect the same
-            // event again.
-            let h_leave = (1e-6 * h.abs()).max(16.0 * f64::EPSILON * t.abs());
-            if t != t_next && h_leave >= (t_next - t).abs() {
-                // The next sample time is closer than that, so just finish this step.
-                I::propagate(f, t, t_next - t, &mut y);
-                t = t_next;
-                sol.t.push(t);
-                sol.y.push(y.clone());
-                restarted = false;
-                break;
-            }
+            // step could start where the event function is (almost) 0 and detect the same event
+            // again.
             let h_leave = h_leave.copysign(h);
             I::propagate(f, t, h_leave, &mut y);
             t += h_leave;
             restarted = true;
 
-            // If the event was exactly at the sample time, this step is complete.
-            if t_event == t_next {
+            // Continue on to the next sample time if this step is complete.
+            if step_complete {
                 break;
             }
         }
@@ -549,6 +571,46 @@ mod tests {
                 assert_eq!(manager.num_detections[0], 1);
                 assert_eq!(*sol.t.last().unwrap(), 2.0);
                 assert_eq!(*sol.y.last().unwrap(), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_solve_ivp_event_at_sample_time_detected_once() {
+        // Consider a range of time steps and event function slopes, since whether an event is
+        // detected twice depends on how the event time is rounded.
+        for i in 1..50 {
+            for slope in [0.1, 0.3, 0.7, 1.0, 3.0] {
+                for reset in [false, true] {
+                    for method in [
+                        EventDetectionMethod::Exact,
+                        EventDetectionMethod::LinearInterpolation,
+                        EventDetectionMethod::LeftInterpolation,
+                        EventDetectionMethod::RightInterpolation,
+                    ] {
+                        // Define an event exactly at the third sample time after the initial time.
+                        let h = 0.0137 * f64::from(i);
+                        let t_event = 3.0 * h;
+                        let mut event = Event::new(move |t: f64, _y: &f64| slope * (t - t_event))
+                            .method(method)
+                            .termination(Termination::new(0));
+                        if reset {
+                            event = event.s(|_t: f64, y: &f64| y + 1.0);
+                        }
+                        let mut manager = EventManager::new(vec![&event]);
+
+                        // Solve an ODE where the state is constant (besides the state reset).
+                        let f = |_t: f64, _y: &f64| 0.0;
+                        let sol =
+                            solve_ivp::<f64, RK4>(&f, 0.0, &0.0, 6.0 * h, h, Some(&mut manager));
+
+                        // Check that the event was only detected once.
+                        assert_eq!(manager.num_detections[0], 1, "h = {h}, slope = {slope}");
+                        assert!(sol.t.is_sorted());
+                        assert_eq!(*sol.t.last().unwrap(), 6.0 * h);
+                        assert_eq!(*sol.y.last().unwrap(), f64::from(u8::from(reset)));
+                    }
+                }
             }
         }
     }
