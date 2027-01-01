@@ -39,7 +39,7 @@ pub(crate) fn detect_event<T: OdeState, I: Integrator<T>>(
 ) -> Option<f64> {
     // Immediately return None if this event was not active at the beginning of this time step.
     if let Some(c) = &event.c
-        && !(c)(t_prev, y_curr)
+        && !(c)(t_prev, y_prev)
     {
         return None;
     }
@@ -117,5 +117,25 @@ mod tests {
         // Check that no event was detected since the event was not active.
         let h_event = detect_event::<f64, RK4>(&f, &event, t_prev, &y_prev, &y_curr, h);
         assert!(h_event.is_none());
+    }
+
+    #[test]
+    fn test_detect_event_condition_evaluated_at_start_of_step() {
+        // Define the ODE dy/dt = f(t,y) = 1, and take a step from (0,0) to (1,1).
+        let f = |_t: f64, _y: &f64| 1.0;
+        let detect = |event: &Event<f64>| detect_event::<f64, RK4>(&f, event, 0.0, &0.0, &1.0, 1.0);
+
+        // Check that the event is detected if the condition is only true at the start of the step.
+        let event = Event::new(|t: f64, _y: &f64| t - 0.5).c(|_t: f64, y: &f64| *y < 0.25);
+        assert_equal_to_decimal!(detect(&event).unwrap(), 0.5, 15);
+
+        // Check that no event is detected if the condition is only true at the end of the step.
+        let event = Event::new(|t: f64, _y: &f64| t - 0.5).c(|_t: f64, y: &f64| *y > 0.75);
+        assert!(detect(&event).is_none());
+
+        // Check that the condition is given a time and state from the same point of the solution
+        // (y = t everywhere on this solution).
+        let event = Event::new(|t: f64, _y: &f64| t - 0.5).c(|t: f64, y: &f64| *y == t);
+        assert!(detect(&event).is_some());
     }
 }

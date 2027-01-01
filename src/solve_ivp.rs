@@ -1,4 +1,5 @@
 use crate::events::event_manager::EventManager;
+use crate::events::methods::EventDetectionMethod;
 use crate::integrators::integrator_trait::Integrator;
 use crate::ode_state::ode_state_trait::OdeState;
 use crate::solution::Solution;
@@ -38,6 +39,12 @@ use crate::solution::Solution;
 /// The solution will always include the final time point `t_end`, even if this requires taking a
 /// smaller final step than the specified step size. This ensures that the solution covers the
 /// entire integration interval exactly.
+///
+/// # Note
+///
+/// When an event that does not terminate integration is detected, the event is added to the
+/// solution as an extra sample (after applying the state reset, if there is one). Integration then
+/// restarts from the event and continues on to the originally scheduled sample times.
 ///
 /// # Examples
 ///
@@ -104,7 +111,7 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
     t0: f64,
     y0: &T,
     tf: f64,
-    mut h: f64,
+    h: f64,
     mut event_manager: Option<&mut EventManager<T>>,
 ) -> Solution<T> {
     // Initialize the struct to store the solution. This:
@@ -112,80 +119,136 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
     //  --> Stores the initial conditions in the solution.
     let mut sol = Solution::new_for_ivp(y0, t0, tf, h);
 
-    // Current sample time.
-    let mut t;
+    // Number of time steps between the initial and final times.
+    let n = ((tf - t0) / h).ceil() as usize;
 
-    // Solution at the current sample time.
+    // Current time.
+    let mut t = t0;
+
+    // State at the current time.
     let mut y = y0.clone();
 
+    // Whether integration was restarted from an event since the last sample time. If so, the
+    // current time is between two sample times.
+    let mut restarted = false;
+
     // Solve the initial value problem.
-    for i in 1..sol.t.capacity() {
-        // Update and store the current sample time.
-        t = t0 + (i as f64) * h;
-        sol.t.push(t);
+    'integration: for i in 1..=n {
+        // Next sample time, landing exactly on the final time for the last step.
+        let t_next = if i == n { tf } else { t0 + (i as f64) * h };
 
-        // Adjust the time step for the last step.
-        if i == sol.t.capacity() - 1 {
-            h = tf - sol.t[i - 1];
-            sol.t[i] = tf;
-        }
+        // Advance to the next sample time. This takes a single step, unless an event is detected
+        // and integration has to be restarted from it.
+        loop {
+            // Step size to reach the next sample time.
+            let h_step = if restarted || i == n { t_next - t } else { h };
 
-        // Propagate the state to the current sample time.
-        I::propagate(f, sol.t[i - 1], h, &mut y);
+            // Propagate the state to the next sample time.
+            let mut y_next = y.clone();
+            I::propagate(f, t, h_step, &mut y_next);
 
-        // Store the solution at the current sample time.
-        sol.y.push(y.clone());
-
-        // Perform event detection.
-        if let Some(event_manager) = event_manager.as_deref_mut() {
-            // Get the step size to reach the first detected event (if one was detected) and the
-            // corresponding index of the event in the vector of events.
-            let (idx_event, h_event) =
-                event_manager.detect_events::<I>(f, sol.t[i - 1], &sol.y[i - 1], &y, h);
-
-            // If an event was detected, propagate to the event, store the event information, and
-            // terminate integration if necessary.
-            if let (Some(idx_event), Some(h_event)) = (idx_event, h_event) {
-                // Propagate the state to the event.
-                //  --> If the event is exactly at the previous time or the current time, don't
-                //      perform any propagation (since we already know the corresponding states at
-                //      those times).
-                let t_event;
-                let mut y_event;
-                if h_event == 0.0 {
-                    t_event = sol.t[i - 1];
-                    y_event = sol.y[i - 1].clone();
-                } else if h_event == h {
-                    t_event = sol.t[i];
-                    y_event = sol.y[i].clone();
-                } else {
-                    t_event = sol.t[i - 1] + h_event;
-                    y_event = sol.y[i - 1].clone();
-                    I::propagate(f, sol.t[i - 1], h_event, &mut y_event);
+            // Detect the first event within this step.
+            let event = event_manager.as_deref_mut().and_then(|manager| {
+                match manager.detect_events::<I>(f, t, &y, &y_next, h_step) {
+                    (Some(idx_event), Some(h_event)) => Some((manager, idx_event, h_event)),
+                    _ => None,
                 }
+            });
 
-                // Store the solution at the event.
-                sol.t[i] = t_event;
-                sol.y[i] = y_event.clone();
+            // If there was no event, store the solution and continue on to the next step.
+            let Some((manager, idx_event, h_event)) = event else {
+                sol.t.push(t_next);
+                sol.y.push(y_next.clone());
+                t = t_next;
+                y = y_next;
+                restarted = false;
+                break;
+            };
 
-                // Store the time and the value of the state when the event was detected.
-                //  --> Note that if a state reset is done, this still stores the value at the event
-                //      before the state reset.
-                event_manager.store(t_event, &y_event, idx_event);
-
-                // Break the integration loop if the number of detections has reached the number of
-                // detections requiring termination.
-                //  --> Note that no state reset is done in this case.
-                if event_manager.num_detections[idx_event]
-                    == event_manager[idx_event].termination.num_detections
-                {
-                    break;
+            // Propagate the state to the event.
+            //  --> If the event is exactly at the start or end of the step, don't perform any
+            //      propagation (since we already know the corresponding states at those times).
+            let mut t_event = t_next;
+            let mut y_event = y_next.clone();
+            if h_event != h_step {
+                t_event = t + h_event;
+                y_event = y;
+                if h_event != 0.0 {
+                    I::propagate(f, t, h_event, &mut y_event);
                 }
+            }
 
-                // Reset the state.
-                if let Some(s) = &event_manager[idx_event].s {
-                    sol.y[i] = s(t_event, &y);
+            // Store the time and the value of the state when the event was detected.
+            //  --> Note that if a state reset is done, this still stores the value at the event
+            //      before the state reset.
+            manager.store(t_event, &y_event, idx_event);
+
+            // Terminate integration if the number of detections has reached the number of
+            // detections requiring termination.
+            //  --> Note that no state reset is done in this case.
+            let event = &manager[idx_event];
+            if manager.num_detections[idx_event] == event.termination.num_detections {
+                sol.t.push(t_event);
+                sol.y.push(y_event);
+                break 'integration;
+            }
+
+            // Reset the state.
+            if let Some(s) = &event.s {
+                y_event = s(t_event, &y_event);
+            }
+
+            // Store the solution at the event.
+            sol.t.push(t_event);
+            sol.y.push(y_event.clone());
+
+            // Approximate event times can be before the actual zero crossing, in which case
+            // restarting event detection from there could detect the same crossing again. Instead,
+            // finish this step without event detection.
+            if h_event != h_step && !matches!(event.method, EventDetectionMethod::Exact) {
+                // If the state wasn't reset, the state at the next sample time is already known.
+                y = y_next;
+                if event.s.is_some() {
+                    y = y_event;
+                    I::propagate(f, t_event, t_next - t_event, &mut y);
                 }
+                t = t_next;
+                sol.t.push(t);
+                sol.y.push(y.clone());
+                restarted = false;
+                break;
+            }
+
+            // Restart integration from the event.
+            t = t_event;
+            y = y_event;
+
+            // Integration is complete if the event is at the final time.
+            if t == tf {
+                break 'integration;
+            }
+
+            // Move slightly past the event without performing event detection. Otherwise, the next
+            // step would start where the event function is (almost) 0 and could detect the same
+            // event again.
+            let h_leave = (1e-6 * h.abs()).max(16.0 * f64::EPSILON * t.abs());
+            if t != t_next && h_leave >= (t_next - t).abs() {
+                // The next sample time is closer than that, so just finish this step.
+                I::propagate(f, t, t_next - t, &mut y);
+                t = t_next;
+                sol.t.push(t);
+                sol.y.push(y.clone());
+                restarted = false;
+                break;
+            }
+            let h_leave = h_leave.copysign(h);
+            I::propagate(f, t, h_leave, &mut y);
+            t += h_leave;
+            restarted = true;
+
+            // If the event was exactly at the sample time, this step is complete.
+            if t_event == t_next {
+                break;
             }
         }
     }
@@ -199,11 +262,11 @@ pub fn solve_ivp<T: OdeState + 'static, I: Integrator<T>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Euler;
     #[cfg(feature = "nalgebra")]
     use crate::StateIndex;
     use crate::events::event::{Event, Termination};
     use crate::events::event_manager::EventManager;
+    use crate::{Direction, Euler, RK4};
     #[cfg(feature = "nalgebra")]
     use nalgebra::{DVector, SMatrix, dvector};
     use numtest::*;
@@ -388,6 +451,170 @@ mod tests {
         // Check that multiple values in the solution are around 10.0 due to resets.
         let values_near_10 = sol.y.iter().filter(|&&y| (y - 10.0).abs() < 1.0).count();
         assert!(values_near_10 >= 2);
+    }
+
+    /// Solve `dy/dt = -1` with `y(0) = 1`, resetting the state to 1 whenever it reaches 0.25.
+    ///
+    /// # Arguments
+    ///
+    /// * `method` - Event detection method.
+    ///
+    /// # Returns
+    ///
+    /// * Solution over `t ∈ [0,2]` with a time step of 0.1.
+    /// * Number of times the event was detected.
+    fn sawtooth_helper(method: EventDetectionMethod) -> (Solution<f64>, usize) {
+        let event = Event::new(|_t: f64, y: &f64| y - 0.25)
+            .s(|_t: f64, _y: &f64| 1.0)
+            .method(method)
+            .termination(Termination::new(0));
+        let mut manager = EventManager::new(vec![&event]);
+        let f = |_t: f64, _y: &f64| -1.0;
+        let sol = solve_ivp::<f64, RK4>(&f, 0.0, &1.0, 2.0, 0.1, Some(&mut manager));
+        (sol, manager.num_detections[0])
+    }
+
+    #[test]
+    fn test_solve_ivp_state_reset_restarts_integration() {
+        // The state is reset at t = 0.75 and t = 1.5.
+        for method in [
+            EventDetectionMethod::Exact,
+            EventDetectionMethod::LinearInterpolation,
+        ] {
+            let (sol, num_detections) = sawtooth_helper(method);
+            assert_eq!(num_detections, 2);
+
+            // Check that the solution has all 21 scheduled sample times plus the 2 events.
+            assert_eq!(sol.t.len(), 23);
+            assert_equal_to_decimal!(sol.t[8], 0.75, 14);
+            assert_equal_to_decimal!(sol.y[8], 1.0, 14);
+
+            // Check the solution against the analytical solution away from the resets.
+            for (t, y) in sol.t.iter().zip(&sol.y) {
+                if (t - 0.75).abs() > 1e-9 && (t - 1.5).abs() > 1e-9 {
+                    assert_equal_to_decimal!(*y, 1.0 - t % 0.75, 13);
+                }
+            }
+        }
+
+        // Check that left and right interpolation also reset once per crossing.
+        for method in [
+            EventDetectionMethod::LeftInterpolation,
+            EventDetectionMethod::RightInterpolation,
+        ] {
+            let (sol, num_detections) = sawtooth_helper(method);
+            assert_eq!(num_detections, 2);
+            assert!(sol.y.iter().all(|&y| y > 0.15));
+        }
+    }
+
+    #[test]
+    fn test_solve_ivp_state_reset_bouncing_ball() {
+        // Ball dropped from a height of 1 with unit gravity, bouncing with a restitution of 0.5.
+        let event = Event::new(|_t: f64, y: &Vec<f64>| y[0])
+            .direction(Direction::Decreasing)
+            .s(|_t: f64, y: &Vec<f64>| vec![0.0, -0.5 * y[1]])
+            .termination(Termination::new(4));
+        let mut manager = EventManager::new(vec![&event]);
+        let f = |_t: f64, y: &Vec<f64>| vec![y[1], -1.0];
+
+        // Use a time step that's larger than the last arc, so that two impacts are in one step.
+        let sol =
+            solve_ivp::<Vec<f64>, RK4>(&f, 0.0, &vec![1.0, 0.0], 10.0, 1.3, Some(&mut manager));
+
+        // The first impact is at t = √2, and the next three arcs last √2, √2/2, and √2/4.
+        assert_eq!(manager.num_detections[0], 4);
+        assert_equal_to_decimal!(*sol.t.last().unwrap(), 2.75 * 2.0_f64.sqrt(), 13);
+    }
+
+    #[test]
+    fn test_solve_ivp_state_reset_time_event_detected_once() {
+        // Add 1 to the state at a time that is (1) between and (2) exactly at sample times.
+        for t_event in [0.7, 1.0] {
+            for method in [
+                EventDetectionMethod::Exact,
+                EventDetectionMethod::LinearInterpolation,
+                EventDetectionMethod::LeftInterpolation,
+                EventDetectionMethod::RightInterpolation,
+            ] {
+                let event = Event::new(move |t: f64, _y: &f64| t - t_event)
+                    .s(|_t: f64, y: &f64| y + 1.0)
+                    .method(method)
+                    .termination(Termination::new(0));
+                let mut manager = EventManager::new(vec![&event]);
+                let f = |_t: f64, _y: &f64| 0.0;
+                let sol = solve_ivp::<f64, RK4>(&f, 0.0, &0.0, 2.0, 0.5, Some(&mut manager));
+
+                // Check that the state was only reset once.
+                assert_eq!(manager.num_detections[0], 1);
+                assert_eq!(*sol.t.last().unwrap(), 2.0);
+                assert_eq!(*sol.y.last().unwrap(), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_solve_ivp_nonterminal_event_without_reset() {
+        // Solve the time-dependent ODE dy/dt = cos(t), detecting the zero crossing at t = π.
+        let event = Event::new(|_t: f64, y: &f64| *y).termination(Termination::new(0));
+        let mut manager = EventManager::new(vec![&event]);
+        let f = |t: f64, _y: &f64| t.cos();
+        let sol = solve_ivp::<f64, RK4>(&f, 0.1, &0.1_f64.sin(), 5.0, 0.1, Some(&mut manager));
+
+        // Check that detecting the event did not affect the solution.
+        assert_eq!(manager.num_detections[0], 1);
+        for (t, y) in sol.t.iter().zip(&sol.y) {
+            assert_equal_to_decimal!(*y, t.sin(), 7);
+        }
+    }
+
+    #[test]
+    fn test_solve_ivp_terminal_event_requires_sign_change() {
+        // Solve dy/dt = 1 with y(0) = 0, terminating when y = 2.5.
+        for (method, t_exp) in [
+            (EventDetectionMethod::Exact, 2.5),
+            (EventDetectionMethod::LinearInterpolation, 2.5),
+            (EventDetectionMethod::LeftInterpolation, 2.0),
+            (EventDetectionMethod::RightInterpolation, 3.0),
+        ] {
+            let event = Event::new(|_t: f64, y: &f64| y - 2.5).method(method);
+            let mut manager = EventManager::new(vec![&event]);
+            let f = |_t: f64, _y: &f64| 1.0;
+            let sol = solve_ivp::<f64, RK4>(&f, 0.0, &0.0, 5.0, 1.0, Some(&mut manager));
+
+            // Check that integration continues until the step with the zero crossing.
+            assert_equal_to_decimal!(*sol.t.last().unwrap(), t_exp, 15);
+            assert_equal_to_decimal!(*sol.y.last().unwrap(), t_exp, 15);
+        }
+
+        // Check that integration reaches the final time if there is no zero crossing.
+        for method in [
+            EventDetectionMethod::Exact,
+            EventDetectionMethod::LinearInterpolation,
+            EventDetectionMethod::LeftInterpolation,
+            EventDetectionMethod::RightInterpolation,
+        ] {
+            let event = Event::new(|_t: f64, y: &f64| y - 10.0).method(method);
+            let mut manager = EventManager::new(vec![&event]);
+            let f = |_t: f64, _y: &f64| 1.0;
+            let sol = solve_ivp::<f64, RK4>(&f, 0.0, &0.0, 5.0, 1.0, Some(&mut manager));
+            assert_eq!(manager.num_detections[0], 0);
+            assert_eq!(*sol.t.last().unwrap(), 5.0);
+        }
+    }
+
+    #[test]
+    fn test_solve_ivp_terminal_event_after_other_event_in_same_step() {
+        // Define a nonterminal event at t = 0.3 and a terminal event at t = 0.6.
+        let event_1 = Event::new(|t: f64, _y: &f64| t - 0.3).termination(Termination::new(0));
+        let event_2 = Event::new(|t: f64, _y: &f64| t - 0.6);
+        let mut manager = EventManager::new(vec![&event_1, &event_2]);
+        let f = |_t: f64, _y: &f64| 1.0;
+        let sol = solve_ivp::<f64, RK4>(&f, 0.0, &0.0, 3.0, 1.0, Some(&mut manager));
+
+        // Check that both events were detected within the first step.
+        assert_arrays_equal_to_decimal!(sol.t, [0.0, 0.3, 0.6], 15);
+        assert_arrays_equal_to_decimal!(sol.y, [0.0, 0.3, 0.6], 15);
     }
 
     #[test]

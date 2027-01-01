@@ -60,6 +60,10 @@ pub type EventFunction<T> = Box<dyn Fn(f64, &T) -> f64>;
 /// occur after time `t = 20`, it makes no sense to try to perform a costly event detection at times
 /// before `t = 20`.
 ///
+/// The condition function is evaluated once per time step, at the time and state at the start of
+/// the step. If it returns `false`, this event is not detected anywhere within that step, even if
+/// the condition becomes `true` partway through it.
+///
 /// # ODE State Type
 ///
 /// The ODE state, `y`, can be either a scalar, vector, or matrix, as outlined in the table below.
