@@ -133,4 +133,12 @@ pub trait OdeState: Clone + Debug {
     ///
     /// Value of the state variabe at the specified index.
     fn get_state_variable(&self, index: StateIndex) -> f64;
+
+    /// Get the indices of all the state variables.
+    ///
+    /// # Returns
+    ///
+    /// Iterator over the index of every state variable. Each index is valid for
+    /// [`OdeState::get_state_variable`].
+    fn state_indices(&self) -> impl Iterator<Item = StateIndex>;
 }

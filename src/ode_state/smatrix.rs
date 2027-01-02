@@ -55,6 +55,10 @@ macro_rules! impl_ode_state_for_smatrix {
                 fn mul_assign(&mut self, scalar: f64) {
                     <Self as Matrix<f64>>::mul_assign(self, scalar);
                 }
+                fn state_indices(&self) -> impl Iterator<Item = $crate::StateIndex> {
+                    let (rows, cols) = <Self as Matrix<f64>>::shape(self);
+                    (0..rows).flat_map(move |i| (0..cols).map(move |j| $crate::StateIndex::Matrix(i, j)))
+                }
                 fn get_state_variable(&self, index: $crate::StateIndex) -> f64 {
                     match index {
                         $crate::StateIndex::Scalar() => panic!("Cannot index a matrix ODE state with a StateIndex::Scalar."),

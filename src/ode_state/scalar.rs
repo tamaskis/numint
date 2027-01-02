@@ -54,6 +54,9 @@ macro_rules! impl_ode_state_for_scalar {
                 fn mul_assign(&mut self, scalar: f64) {
                     *self *= scalar
                 }
+                fn state_indices(&self) -> impl Iterator<Item = StateIndex> {
+                    std::iter::once(StateIndex::Scalar())
+                }
                 fn get_state_variable(&self, index: StateIndex) -> f64 {
                     match index {
                         StateIndex::Scalar() => <Self as ToPrimitive>::to_f64(self).unwrap(),

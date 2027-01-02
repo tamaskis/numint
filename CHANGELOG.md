@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+1. Added the `RK45` (Dormand-Prince) adaptive integration method.
+1. Added the `Tolerances` trait and `DefaultTolerances` for configuring the error tolerances of adaptive integrators.
+1. Added `Integrator::propagate_adaptive` (returns the step size taken and the suggested next step size) and `Integrator::IS_ADAPTIVE`. Both have defaults, so existing `Integrator` implementations are unaffected.
+1. Added the required method `OdeState::state_indices`. The `impl_ode_state_for_*` macros implement it automatically, but manual `OdeState` implementations must add it.
+1. Fixed `solve_ivp` sometimes detecting the same event twice when it occurred at (or within rounding error of) a sample time.
+
 ## 0.4.1
 
 1. Fixed `solve_ivp` discarding state resets. Integration now restarts from the event (using the reset state, if there is one), and the sample time following an event is no longer dropped from the solution.

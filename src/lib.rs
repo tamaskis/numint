@@ -45,6 +45,10 @@
 //! | (Classic) Runge-Kutta Fourth-Order Method | 4 | [`RK4`] |
 //! | Ralston's Fourth-Order Method | 4 | [`RK4Ralston`] |
 //! | 3/8 Rule Fourth Order Method | 4 | [`RK438`] |
+//! | Dormand-Prince Method (adaptive step size) | 5(4) | [`RK45`] |
+//!
+//! [`RK45`] adjusts its step size to satisfy the error tolerances defined by a [`Tolerances`] type.
+//! All other methods use a fixed step size.
 //!
 //! # The [`OdeState`] trait
 //!
@@ -79,6 +83,7 @@ pub(crate) mod integrators;
 pub(crate) mod ode_state;
 pub(crate) mod solution;
 pub(crate) mod solve_ivp;
+pub(crate) mod solve_ivp_adaptive;
 
 // Re-exports.
 pub use crate::events::event::{
@@ -87,9 +92,11 @@ pub use crate::events::event::{
 pub use crate::events::event_manager::EventManager;
 pub use crate::events::methods::EventDetectionMethod;
 pub use crate::integrators::integrator_trait::Integrator;
+pub use crate::integrators::rk45::RK45;
 pub use crate::integrators::runge_kutta::{
     Euler, RK2, RK2Heun, RK2Ralston, RK3, RK3Heun, RK3Ralston, RK4, RK4Ralston, RK438, SSPRK3,
 };
+pub use crate::integrators::tolerances::{DefaultTolerances, Tolerances};
 pub use crate::ode_state::ode_state_trait::{OdeState, StateIndex};
 pub use crate::solution::Solution;
 pub use crate::solve_ivp::solve_ivp;

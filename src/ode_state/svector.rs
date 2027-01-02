@@ -37,6 +37,9 @@ macro_rules! impl_ode_state_for_svector {
                 fn mul_assign(&mut self, scalar: f64) {
                     <Self as Vector<f64>>::mul_assign(self, scalar);
                 }
+                fn state_indices(&self) -> impl Iterator<Item = StateIndex> {
+                    (0..<Self as Vector<f64>>::len(self)).map(StateIndex::Vector)
+                }
                 fn get_state_variable(&self, index: StateIndex) -> f64 {
                     match index {
                         StateIndex::Scalar() => panic!("Cannot index a vector ODE state with a StateIndex::Scalar."),
